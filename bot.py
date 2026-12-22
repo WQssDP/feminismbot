@@ -894,13 +894,17 @@ async def main():
         from telethon import TelegramClient
 
         tg_client = TelegramClient(SESSION_FILE, API_ID, API_HASH)
-       await tg_client.connect()
+        await tg_client.connect()
 
-if not await tg_client.is_user_authorized():
-    logging.error("Telethon: сессия не авторизована!")
-    raise RuntimeError("Файл userbot.session отсутствует или не авторизован")
+        if not await tg_client.is_user_authorized():
+            logging.error("Telethon: сессия не авторизована!")
+            raise RuntimeError(
+                "Файл userbot.session отсутствует или не авторизован"
+            )
 
-logging.info("Поиск по @юзернейму через Telethon включён")
+        logging.info("Поиск по @юзернейму через Telethon включён")
+
+    await dp.start_polling(bot)
 
 
 if __name__ == "__main__":
