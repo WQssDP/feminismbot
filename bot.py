@@ -43,10 +43,15 @@ BANNERS = {
     "les": "les.jpg",
     "osk": "osk.jpg",
     "normal": "clean.jpg",
+    "triple": "triple.jpg",
+    "threat": "threat.jpg",
+    "solid": "solidarity.jpg",
+    "ideo": "ideology.jpg",
+    "goddess": "goddess.jpg",
 }
 # Показывается баннер той роли, которую добавили ПОСЛЕДНЕЙ.
 # Этот порядок — запасной (например, когда последнюю роль сняли).
-BANNER_PRIORITY = ["owner", "main", "admin", "scam", "susp", "osk", "man", "fem", "les", "normal"]
+BANNER_PRIORITY = ["owner", "main", "admin", "scam", "susp", "osk", "goddess", "ideo", "solid", "threat", "man", "fem", "les", "normal"]
 # ======================================================
 
 # Ранги в базе: вид -> (колонка, название, колонка пруфов или None)
@@ -55,15 +60,21 @@ RANKS = {
     "susp": ("is_susp", "Подозрительный", "susp_proofs"),
     "man": ("is_man", "Мужененавистница", None),
     "fem": ("is_fem", "Феминистка", None),
-    "les": ("is_les", "Лесби", None),
+    "les": ("is_les", "Лесбиянка", None),
+    "threat": ("is_threat", "Тройная угроза патриархату", None),
+    "solid": ("is_solid", "Женская солидарность", None),
+    "ideo": ("is_ideo", "Идеология феминизма", None),
+    "goddess": ("is_goddess", "Богиня феминизма", None),
     "osk": ("is_osk", "Осквернение феминизма", "osk_proofs"),
 }
 # /del снимает САМЫЙ ВЕРХНИЙ ранг по этому порядку
-DEL_ORDER = ["scam", "susp", "osk", "man", "fem", "les"]
+DEL_ORDER = ["scam", "susp", "osk", "man", "fem", "les", "goddess", "ideo", "solid", "threat"]
+FUN_KINDS = ["man", "fem", "les", "threat", "solid", "ideo", "goddess"]
+TRIPLE = {"man", "fem", "les"}
 
 # Ранги, которые обычные админы добавлять НЕ могут (только владелец и Главный Админ).
 # Их же можно добавлять ответом на сообщение (скам и подозрительный — только по @юз/ID).
-RESTRICTED_KINDS = {"fem", "man", "les", "osk"}
+RESTRICTED_KINDS = set(FUN_KINDS) | {"osk"}
 # Ранги, для которых ссылка-пруф обязательна
 LINK_REQUIRED = {"scam", "susp"}
 
@@ -81,6 +92,13 @@ EMOJI_KEYS = {
     "btn_scam": ("🚨", "на кнопке «Слить скамера в базу»"),
     "btn_news": ("📰", "на кнопке «Новости Базы»"),
 }
+
+# Эмодзи по обе стороны названия роли: ключ (слева) и ключ2 (справа)
+for _k, _name in [("owner", "Владелец"), ("main", "Главный Админ"), ("admin", "Админ"),
+                  ("normal", "Чистый Пользователь"), ("triple", "Три роли вместе")] + [
+                  (k, v[1]) for k, v in RANKS.items()]:
+    EMOJI_KEYS.setdefault(_k, ("✨", f"слева от «{_name}»"))
+    EMOJI_KEYS[_k + "2"] = ("✨", f"справа от «{_name}»")
 
 URL_RE = re.compile(r"(https?://|t\.me/|telegram\.me/|telegra\.ph/)\S+", re.I)
 
@@ -113,6 +131,11 @@ for col_def in (
     "susp_proofs TEXT DEFAULT '[]'",
     "is_osk INTEGER DEFAULT 0",
     "osk_proofs TEXT DEFAULT '[]'",
+    "is_threat INTEGER DEFAULT 0",
+    "is_solid INTEGER DEFAULT 0",
+    "is_ideo INTEGER DEFAULT 0",
+    "is_goddess INTEGER DEFAULT 0",
+    "role_order TEXT DEFAULT '[]'",
 ):
     try:
         db.execute(f"ALTER TABLE users ADD COLUMN {col_def}")
@@ -219,6 +242,9 @@ def banner_kind(row) -> str:
     flags = user_flags(row)
     if "owner" in flags:
         return "owner"
+    if all(k in flags for k in TRIPLE):
+        if row["last_banner"] in TRIPLE | {"admin", "main", "", "triple"}:
+            return "triple"
     last = row["last_banner"]
     if last in flags:
         return last
@@ -234,76 +260,80 @@ def _user_line(row) -> str:
 
 
 def _id_line(row) -> str:
-    return f"{e('id')} ID: {row['id']}"
+    return f"{e('id')} ID: <code>{row['id']}</code>"
+
+
+def titled(key: str, title: str) -> str:
+    return f"{e(key)} {title} {e(key + '2')}"
+
+
+def fun_kinds(row) -> list[str]:
+    """Шуточные роли человека в порядке добавления."""
+    order = jl(row["role_order"])
+    have = [k for k in FUN_KINDS if row[RANKS[k][0]]]
+    return sorted(have, key=lambda k: order.index(k) if k in order else -1)
+
+
+def role_titles(kinds: list[str]) -> list[str]:
+    """man+fem+les объединяются в одну строку, остальные идут отдельно."""
+    out = []
+    if TRIPLE <= set(kinds):
+        out.append(titled("triple", " | ".join(RANKS[k][1] for k in kinds if k in TRIPLE)))
+        kinds = [k for k in kinds if k not in TRIPLE]
+    return out + [titled(k, RANKS[k][1]) for k in kinds]
+
+
+def _person(row) -> list[str]:
+    return ["", _user_line(row), _id_line(row)]
 
 
 def _rank_block(row, kind: str) -> list[str]:
-    col, title, proofs_col = RANKS[kind]
-    if kind == "osk":
-        lines = [title, _user_line(row), _id_line(row)]
-        reasons = jl(row[proofs_col])
-        if reasons:
-            lines += ["", "Причина:"] + [f" • {esc(p)}" for p in reasons]
-        return lines
-    if proofs_col:
-        label = "Лесби" if row["is_les"] else "Гетеро"
-        head = f"{title} Пользователь | {label}" if kind == "susp" else f"{title} | {label}"
-        lines = [head, _user_line(row), _id_line(row)]
-        proofs = jl(row[proofs_col])
-        if proofs:
-            lines += ["", "Пруфы:"] + [f" • {esc(p)}" for p in proofs]
-        return lines
-    return [title, _user_line(row), _id_line(row)]
+    _col, title, proofs_col = RANKS[kind]
+    if kind == "scam":
+        title = "Скамер | Гетеро"
+    elif kind == "susp":
+        title = "Подозрительный Пользователь | Гетеро"
+    lines = [titled(kind, title)] + _person(row)
+    reasons = jl(row[proofs_col])
+    if reasons:
+        lines += ["", "Причина:" if kind == "osk" else "Пруфы:"] + [f" • {esc(p)}" for p in reasons]
+    return lines
 
 
-def _admin_block(row, main: bool) -> list[str]:
-    head = f"{e('main')} Главный Админ" if main else "Админ:"
-    return [
-        head,
-        _user_line(row),
-        _id_line(row),
-        "",
-        f"{e('additions')} Количество добавлений: {row['adds_count']}",
-        f"{e('warns')} Варны: {row['warns']}/{MAX_WARNS}",
-    ]
+def _admin_block(row, main: bool, roles: list[str]) -> list[str]:
+    lines = [titled("main", "Главный Админ") if main else titled("admin", "Админ")]
+    if roles:
+        lines += ["", " | ".join(roles)]
+    lines += _person(row) + ["", f"{e('additions')} Количество добавлений: {row['adds_count']}"]
+    if not main:
+        lines.append(f"{e('warns')} Варны: {row['warns']}/{MAX_WARNS}")
+    return lines
 
 
 def card(row) -> str:
     """Текст карточки (без жирного — он добавляется при отправке)."""
     blocks = []
     flags = user_flags(row)
+    roles = role_titles(fun_kinds(row))
     if "owner" in flags:
-        blocks.append(["Владелец", _user_line(row), _id_line(row)])
-    elif "main" in flags:
-        blocks.append(_admin_block(row, True))
-    elif "admin" in flags:
-        blocks.append(_admin_block(row, False))
-
-    if row["is_scam"]:
-        blocks.append(_rank_block(row, "scam"))
-    if row["is_susp"]:
-        blocks.append(_rank_block(row, "susp"))
-    if row["is_osk"]:
-        blocks.append(_rank_block(row, "osk"))
-    if row["is_les"] and not (row["is_scam"] or row["is_susp"]):
-        blocks.append(_rank_block(row, "les"))   # просто «Лесби»
-    if row["is_man"]:
-        blocks.append(_rank_block(row, "man"))
-    if row["is_fem"]:
-        blocks.append(_rank_block(row, "fem"))
-
+        blocks.append([titled("owner", "Владелец")] + _person(row))
+    elif "main" in flags or "admin" in flags:
+        blocks.append(_admin_block(row, "main" in flags, roles))
+        roles = []
+    for kind in ("scam", "susp", "osk"):
+        if row[RANKS[kind][0]]:
+            blocks.append(_rank_block(row, kind))
+    blocks += [[t] + _person(row) for t in roles]
     if not blocks:
-        blocks.append([
-            "Чистый Пользователь:",
-            _user_line(row),
-            _id_line(row),
-            "Рекомендуется проводить сделки через Гарантов базы",
-        ])
+        blocks.append([titled("normal", "Чистый Пользователь")] + _person(row)
+                      + ["", "Рекомендуется проводить сделки через Гарантов базы"])
     return "\n\n".join("\n".join(b) for b in blocks)
 
 
 # ---------------------- отправка ----------------------
 def bold(text: str) -> str:
+    # моноширинный текст нельзя держать внутри жирного — разрываем <b>
+    text = text.replace("<code>", "</b><code>").replace("</code>", "</code><b>")
     return f"<b>{text}</b>"
 
 
@@ -330,7 +360,7 @@ async def reply(message: Message, text: str):
     )
 
 
-def card_keyboard(icons: bool = True, with_profile: bool = True, user_id: int = 0):
+def card_keyboard(icons: bool = True, with_profile: bool = True, user_id: int = 0, username: str = ""):
     def btn(key: str, text: str, url: str, style: str | None = None) -> dict:
         d = {"text": text, "url": url}
         cid = get_setting(key)
@@ -345,7 +375,7 @@ def card_keyboard(icons: bool = True, with_profile: bool = True, user_id: int = 
     rows = []
     if with_profile:
         # ссылка по ID (а не по юзернейму), без цвета
-        rows.append([btn("btn_profile", "Ссылка на профиль", f"tg://user?id={user_id}")])
+        rows.append([btn("btn_profile", "Ссылка на профиль", f"https://t.me/{username}" if username else f"tg://user?id={user_id}")])
     rows.append([btn("btn_scam", "Слить скамера в базу", LINK_REPORT, "danger")])
     rows.append([btn("btn_news", "Новости Базы", LINK_NEWS, "success")])
     return InlineKeyboardMarkup.model_validate({"inline_keyboard": rows})
@@ -368,11 +398,17 @@ async def send_card(message: Message, text: str, row):
 
     has_icons = any(get_setting(k) for k in ("btn_profile", "btn_scam", "btn_news"))
     uid = row["id"]
-    markups = [card_keyboard(True, True, uid)]
-    if has_icons:
-        markups.append(card_keyboard(False, True, uid))          # без премиум-иконок
-    markups.append(card_keyboard(False, False, uid))             # без кнопки профиля
-    markups.append(None)                                         # совсем без кнопок
+    # сначала ссылка по ID; если Telegram её не принял — по юзернейму;
+    # без кнопки профиля остаёмся только в крайнем случае, эмодзи сохраняем
+    variants = [(True, "")]
+    if row["username"]:
+        variants.append((True, row["username"]))
+    markups = []
+    for with_profile, name in variants + [(False, "")]:
+        markups.append(card_keyboard(True, with_profile, uid, name))
+        if has_icons:
+            markups.append(card_keyboard(False, with_profile, uid, name))
+    markups.append(None)
 
     for markup in markups:
         try:
@@ -498,7 +534,7 @@ def target_error(err: str) -> str:
 
 def added_text(first_line: str, row) -> str:
     uname = f"@{esc(row['username'])}" if row["username"] else "—"
-    return f"{first_line}\n{e('user')}: {uname} | {e('id')}: {row['id']}"
+    return f"{first_line}\n{e('user')}: {uname} | {e('id')}: <code>{row['id']}</code>"
 
 
 # ---------------------- команды ----------------------
@@ -515,6 +551,8 @@ HELP = (
     "/add_m @юз или ID — Мужененавистница\n"
     "/add_L @юз или ID — Лесби\n"
     "/add_o @юз или ID причина — Осквернение феминизма\n"
+    "/add_t — Тройная угроза патриархату, /add_w — Женская солидарность, "
+    "/add_i — Идеология феминизма, /add_g — Богиня феминизма\n"
     "Фем/Мужененавистниц/Лесби/Осквернение добавляют только владелец и Главный Админ, "
     "их можно добавлять ещё и ответом на сообщение (без @юз/ID). "
     "Скамера и Подозрительного — только по @юз или ID.\n"
@@ -576,21 +614,19 @@ async def add_rank(message: Message, command: CommandObject, bot: Bot, kind: str
         return await reply(message, target_error(err))
     if uid in OWNER_IDS:
         return await reply(message, "❌ Владельца нельзя добавить в базу.")
+    if uid == caller:
+        return await reply(message, "❌ Нельзя добавлять роли самому себе.")
     row = get_user(uid)
+    if kind in ("scam", "susp", "osk"):
+        others = [k for k in user_flags(row) if k != kind]
+        if others:
+            return await reply(message, "❌ Сначала снимите все предыдущие роли: /del (админа — /del_a).")
+    elif row["is_scam"] or row["is_susp"] or row["is_osk"]:
+        return await reply(message, "❌ Сначала снимите скам / подозрительного / осквернение: /del.")
     if row["is_admin"] and not is_owner_level(caller):
         return await reply(
             message,
             "❌ Обычные админы не могут менять ранги другого админа. Это может только владелец.",
-        )
-
-    # Фем / Мужененавистниц / Лесби обычные админы в скам и подозрительные добавлять не могут
-    if kind in LINK_REQUIRED and not is_owner_level(caller) and (
-        row["is_fem"] or row["is_man"] or row["is_les"]
-    ):
-        return await reply(
-            message,
-            "❌ Админы не могут добавлять Феминисток, Лесби и Мужененавистниц в Скам "
-            "или Подозрительные. Это могут только владелец и Главный Админ.",
         )
 
     reason = rest.strip()
@@ -612,6 +648,9 @@ async def add_rank(message: Message, command: CommandObject, bot: Bot, kind: str
         db.execute(
             f"UPDATE users SET {col} = 1, last_banner = ? WHERE id = ?", (kind, uid)
         )
+    if kind in FUN_KINDS:
+        order = [k for k in jl(row["role_order"]) if k != kind] + [kind]
+        db.execute("UPDATE users SET role_order = ? WHERE id = ?", (json.dumps(order), uid))
     db.commit()
     row = get_user(uid)
 
@@ -659,6 +698,26 @@ async def cmd_add_o(message: Message, command: CommandObject, bot: Bot):
     await add_rank(message, command, bot, "osk")
 
 
+@dp.message(Command("add_t"))
+async def cmd_add_t(message: Message, command: CommandObject, bot: Bot):
+    await add_rank(message, command, bot, "threat")
+
+
+@dp.message(Command("add_w"))
+async def cmd_add_w(message: Message, command: CommandObject, bot: Bot):
+    await add_rank(message, command, bot, "solid")
+
+
+@dp.message(Command("add_i"))
+async def cmd_add_i(message: Message, command: CommandObject, bot: Bot):
+    await add_rank(message, command, bot, "ideo")
+
+
+@dp.message(Command("add_g"))
+async def cmd_add_g(message: Message, command: CommandObject, bot: Bot):
+    await add_rank(message, command, bot, "goddess")
+
+
 @dp.message(Command("del"))
 async def cmd_del(message: Message, command: CommandObject, bot: Bot):
     """Снимает САМЫЙ ВЕРХНИЙ ранг (скам → подозрительный → …). Админа снимает только /del_a.
@@ -668,6 +727,8 @@ async def cmd_del(message: Message, command: CommandObject, bot: Bot):
     uid, _rest, err = await extract_target(command, bot)
     if err:
         return await reply(message, target_error(err))
+    if uid == message.from_user.id and uid not in OWNER_IDS:
+        return await reply(message, "❌ Нельзя снимать роли с самого себя.")
     row = get_user(uid)
     for kind in DEL_ORDER:
         col, _title, proofs_col = RANKS[kind]
@@ -693,6 +754,8 @@ async def cmd_del_a(message: Message, command: CommandObject, bot: Bot):
         return await reply(message, target_error(err))
     if uid in OWNER_IDS:
         return await reply(message, "❌ Это владелец.")
+    if uid == message.from_user.id:
+        return await reply(message, "❌ Нельзя снять админку с самого себя.")
     row = get_user(uid)
     if not row["is_admin"]:
         return await reply(message, "❌ Этот пользователь не админ.")
@@ -714,6 +777,11 @@ async def _make_admin(message: Message, command: CommandObject, bot: Bot, main: 
         return await reply(message, target_error(err))
     if uid in OWNER_IDS:
         return await reply(message, "❌ Это владелец.")
+    if uid == message.from_user.id:
+        return await reply(message, "❌ Нельзя назначать самого себя.")
+    row = get_user(uid)
+    if row["is_scam"] or row["is_susp"] or row["is_osk"]:
+        return await reply(message, "❌ Сначала снимите скам / подозрительного / осквернение: /del.")
     if main:
         db.execute(
             "UPDATE users SET is_admin = 1, is_main = 1, last_banner = 'main' WHERE id = ?", (uid,)
@@ -743,7 +811,13 @@ async def _warn(message: Message, command: CommandObject, bot: Bot, delta: int):
     uid, _rest, err = await extract_target(command, bot)
     if err:
         return await reply(message, target_error(err))
+    if delta < 0 and message.from_user.id not in OWNER_IDS:
+        return await reply(message, "❌ Снимать варны может только владелец.")
+    if uid == message.from_user.id:
+        return await reply(message, "❌ Нельзя менять варны самому себе.")
     row = get_user(uid)
+    if row["is_main"]:
+        return await reply(message, "❌ У Главного Админа нет варнов.")
     if not row["is_admin"]:
         return await reply(message, "❌ Варны можно выдавать только админам.")
     new = row["warns"] + delta
